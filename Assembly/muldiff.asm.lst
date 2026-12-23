@@ -1,0 +1,293 @@
+|00000000:                 |; Cost of x * 0.5 when x is normal (1e-20) or subnormal (1e-40).
+|00000000:                 |; Build:  euroasm muldiff.asm
+|00000000:                 |; Usage:  muldiff.exe [logical CPU]     default: CPU 2 (P core), then CPU 8 (E core)
+|00000000:                 |;
+|00000000:                 |; Each test multiplies 1024 floats from one L1-resident array into another and
+|00000000:                 |; times that with QueryPerformanceCounter. The result is throughput: average ns per
+|00000000:                 |; multiply, including its load and store. It is not the latency of one instruction.
+|00000000:                 |
+|                          |        EUROASM AutoSegment=Yes, Unicode=No, CPU=X64, SIMD=AVX2, AMD=Yes
+|                          |muldiff PROGRAM Format=PE, Width=64, Model=Flat, Subsystem=CON, IconFile=, Entry=Start:
+|[.text]                   ::::Section changed.
+|00000000:                 |        INCLUDE winabi.htm, cpuext64.htm
+|00000000:                 * INCLUDE "C:/Users/Andrey/Downloads/euroasm/maclib/winabi.htm"
+|00000000:                 * INCLUDE "C:/Users/Andrey/Downloads/euroasm/maclib/cpuext64.htm"
+|00000000:                 |
+|[]:0000000000000400       |COUNT   EQU 1024                ; floats per array
+|[]:00000000000003E8       |PASSES  EQU 1000                ; passes over the array in one timed block
+|[.text]                   ::::Section changed.
+|00000000:                 |                                ; Timed blocks repeat for 0.5 s, so the clock
+|00000000:                 |                                ; settles; the fastest is reported.
+|[]:0000000000008000       |FTZ     EQU 0x8000              ; MXCSR: flush subnormal results to zero
+|[]:0000000000000040       |DAZ     EQU 0x0040              ; MXCSR: treat subnormal inputs as zero
+|[]:0000000000001F80       |MXCSR0  EQU 0x1F80              ; MXCSR default: all exceptions masked
+|[.text]                   ::::Section changed.
+|00000000:                 |
+|[.data]                   |[.data]
+|00000000:0000003F         |Half    DD 0x3F000000           ; 0.5
+|00000004:                 |; Tests: input bits, MXCSR, name
+|00000004:08E53C1E801F0000 |Tests   DD 0x1E3CE508, MXCSR0
+|0000000C:31652D3230206E6F~|        DB "1e-20 normal           ",0
+|00000024:C2160100801F0000 |        DD 0x000116C2, MXCSR0
+|0000002C:31652D3430207375~|        DB "1e-40 subnormal        ",0
+|00000044:C2160100809F0000 |        DD 0x000116C2, MXCSR0+FTZ
+|0000004C:31652D3430207375~|        DB "1e-40 subnormal FTZ    ",0
+|00000064:C2160100C09F0000 |        DD 0x000116C2, MXCSR0+FTZ+DAZ
+|0000006C:31652D3430207375~|        DB "1e-40 subnormal FTZ+DAZ",0
+|00000084:                 |TestsEnd:
+|[]:0000000000000020       |TESTSIZE EQU 32
+|[.data]                   ::::Section changed.
+|00000084:0D0A417373656D62~|Head1   DB 13,10,"Assembly, CPU ",0
+|00000095:2C205020636F7265~|HeadP   DB ", P core",13,10,0
+|000000A0:2C204520636F7265~|HeadE   DB ", E core",13,10,0
+|000000AB:2C20756E6B6E6F77~|HeadU   DB ", unknown core type",13,10,0
+|000000C1:2020202020202020~|Head2   DB "                            scalar ns   ratio      AVX ns   ratio  result bits",13,10,0
+|00000112:43616E6E6F742072~|BadCpu  DB "Cannot run on that CPU",13,10,0
+|0000012B:7800             |Times   DB "x",0
+|0000012D:0D0A00           |Crlf    DB 13,10,0
+|00000130:0000000000000000~|Number  DB 16*B                 ; formatted number, right aligned, zero terminated
+|00000140:                 |
+|[.bss]                    |[.bss]
+|00000000:................ |Freq    DQ Q
+|00000008:................ |Begin   DQ Q
+|00000010:................ |T0      DQ Q
+|00000018:................ |T1      DQ Q
+|00000020:................~|Base    DQ 2*Q                  ; ticks of the normal case: scalar, AVX
+|00000030:........         |Mxcsr   DD D
+|00000034:................~|Buffers DB (2*4*COUNT+64)*B     ; input and output array, aligned at run time
+|00002074:                 |
+|[.text]                   |[.text]
+|00000000:                 |; One MULSS per element. RSI = input, RDI = output.
+|00000000:                 |Scalar  PROC
+|00000000:F30F100D(00000000|        MOVSS XMM1,[Half]
+|00000008:31C9             |        XOR ECX,ECX
+|0000000A:F30F10048E       |.Next:  MOVSS XMM0,[RSI+4*RCX]
+|0000000F:F30F59C1         |        MULSS XMM0,XMM1
+|00000013:F30F11048F       |        MOVSS [RDI+4*RCX],XMM0
+|00000018:FFC1             |        INC ECX
+|0000001A:81F900040000     |        CMP ECX,COUNT
+|00000020:72E8             |        JB .Next:
+|00000022:C3               |        RET
+|00000023:                 |        ENDP Scalar
+|00000023:                 |
+|00000023:                 |; One VMULPS per 8 elements. RSI = input, RDI = output.
+|00000023:                 |Vector  PROC
+|00000023:C4E27D180D(0000~~|        VBROADCASTSS YMM1,[Half]
+|0000002C:31C9             |        XOR ECX,ECX
+|0000002E:C5F459048E       |.Next:  VMULPS YMM0,YMM1,[RSI+4*RCX]
+|00000033:C5FC29048F       |        VMOVAPS [RDI+4*RCX],YMM0
+|00000038:83C108           |        ADD ECX,8
+|0000003B:81F900040000     |        CMP ECX,COUNT
+|00000041:72EB             |        JB .Next:
+|00000043:C5F877           |        VZEROUPPER
+|00000046:C3               |        RET
+|00000047:                 |        ENDP Vector
+|00000047:                 |
+|00000047:                 |; RBX = kernel, R12 = test. Returns the fastest block in RAX, in counter ticks.
+|00000047:                 |Measure PROC
+|00000047:488D35(73000000) |        LEA RSI,[Buffers+63]
+|0000004E:4883E6C0         |        AND RSI,-64
+|00000052:488DBE00100000   |        LEA RDI,[RSI+4*COUNT]
+|00000059:418B0424         |        MOV EAX,[R12]
+|0000005D:B900040000       |        MOV ECX,COUNT
+|00000062:57               |        PUSH RDI
+|00000063:4889F7           |        MOV RDI,RSI
+|00000066:F3AB             |        REP STOSD
+|00000068:5F               |        POP RDI
+|00000069:49C7C6FFFFFFFF   |        MOV R14,-1              ; fastest so far
+|00000070:                 |        WinABI QueryPerformanceCounter,Begin
+|00000092:4C8B2D(00000000) |        MOV R13,[Freq]
+|00000099:49D1ED           |        SHR R13,1               ; 0.5 s in ticks
+|0000009C:                 |.Block: WinABI QueryPerformanceCounter,T0
+|000000BE:410FAE542404     |        LDMXCSR [R12+4]
+|000000C4:41BFE8030000     |        MOV R15D,PASSES
+|000000CA:FFD3             |.Pass:  CALL RBX
+|000000CC:41FFCF           |        DEC R15D
+|000000CF:75F9             |        JNZ .Pass:
+|000000D1:B8801F0000       |        MOV EAX,MXCSR0
+|000000D6:67A3[30000000]   |        MOV [Mxcsr],EAX
+|000000DC:0FAE15(30000000) |        LDMXCSR [Mxcsr]
+|000000E3:                 |        WinABI QueryPerformanceCounter,T1
+|00000105:6748A1[18000000] |        MOV RAX,[T1]
+|0000010C:482B05(10000000) |        SUB RAX,[T0]
+|00000113:4C39F0           |        CMP RAX,R14
+|00000116:7303             |        JAE .Slower:
+|00000118:4989C6           |        MOV R14,RAX
+|0000011B:6748A1[18000000] |.Slower:MOV RAX,[T1]
+|00000122:482B05(08000000) |        SUB RAX,[Begin]
+|00000129:4C39E8           |        CMP RAX,R13
+|0000012C:0F826AFFFFFF     |        JB .Block:
+|00000132:4C89F0           |        MOV RAX,R14
+|00000135:C3               |        RET
+|00000136:                 |        ENDP Measure
+|00000136:                 |
+|00000136:                 |; Print RAX as a decimal with R8 digits after the point, right aligned to R9 characters.
+|00000136:                 |Print   PROC
+|00000136:53               |        PUSH RBX
+|00000137:57               |        PUSH RDI
+|00000138:488D3D(30010000) |        LEA RDI,[Number]
+|0000013F:4C89C9           |        MOV RCX,R9
+|00000142:4801CF           |        ADD RDI,RCX
+|00000145:C60700           |        MOVB [RDI],0
+|00000148:BB0A000000       |        MOV EBX,10
+|0000014D:31D2             |.Digit: XOR EDX,EDX
+|0000014F:48F7F3           |        DIV RBX
+|00000152:80C230           |        ADD DL,'0'
+|00000155:48FFCF           |        DEC RDI
+|00000158:8817             |        MOV [RDI],DL
+|0000015A:48FFC9           |        DEC RCX
+|0000015D:49FFC8           |        DEC R8
+|00000160:750B             |        JNZ .NoPoint:
+|00000162:48FFCF           |        DEC RDI
+|00000165:C6072E           |        MOVB [RDI],'.'
+|00000168:48FFC9           |        DEC RCX
+|0000016B:EBE0             |        JMP .Digit:             ; always a digit before the point
+|0000016D:                 |.NoPoint:
+|0000016D:79DE             |        JNS .Digit:             ; still inside the fraction
+|0000016F:4885C0           |        TEST RAX,RAX
+|00000172:75D9             |        JNZ .Digit:
+|00000174:E30B             |.Pad:   JRCXZ .Show:
+|00000176:48FFCF           |        DEC RDI
+|00000179:C60720           |        MOVB [RDI],' '
+|0000017C:48FFC9           |        DEC RCX
+|0000017F:EBF3             |        JMP .Pad:
+|00000181:                 |.Show:  StdOutput Number
+|000001A1:5F               |        POP RDI
+|000001A2:5B               |        POP RBX
+|000001A3:C3               |        RET
+|000001A4:                 |        ENDP Print
+|000001A4:                 |
+|000001A4:                 |; Measure kernel RBX on test R12 and print ns and ratio. RBP = address of its base ticks.
+|000001A4:                 |Report  PROC
+|000001A4:E89EFEFFFF       |        CALL Measure
+|000001A9:4989C6           |        MOV R14,RAX
+|000001AC:48837D0000       |        CMPQ [RBP],0
+|000001B1:7504             |        JNE .HaveBase:
+|000001B3:48894500         |        MOV [RBP],RAX
+|000001B7:                 |.HaveBase:
+|000001B7:                 |        ; picoseconds = ticks * 1e12 / (frequency * multiplies)
+|000001B7:488B0D(00000000) |        MOV RCX,[Freq]
+|000001BE:4869C900A00F00   |        IMUL RCX,RCX,COUNT*PASSES
+|000001C5:48B80010A5D4E800~|        MOV RAX,1_000_000_000_000
+|000001CF:49F7E6           |        MUL R14
+|000001D2:48F7F1           |        DIV RCX
+|000001D5:41B803000000     |        MOV R8D,3
+|000001DB:41B90C000000     |        MOV R9D,12
+|000001E1:E850FFFFFF       |        CALL Print
+|000001E6:4C89F0           |        MOV RAX,R14             ; ratio in tenths, rounded
+|000001E9:4869C00A000000   |        IMUL RAX,RAX,10
+|000001F0:488B4D00         |        MOV RCX,[RBP]
+|000001F4:4889CA           |        MOV RDX,RCX
+|000001F7:48D1EA           |        SHR RDX,1
+|000001FA:4801D0           |        ADD RAX,RDX
+|000001FD:31D2             |        XOR EDX,EDX
+|000001FF:48F7F1           |        DIV RCX
+|00000202:41B801000000     |        MOV R8D,1
+|00000208:41B907000000     |        MOV R9D,7
+|0000020E:E823FFFFFF       |        CALL Print
+|00000213:                 |        StdOutput Times
+|00000233:C3               |        RET
+|00000234:                 |        ENDP Report
+|00000234:                 |
+|00000234:                 |; Pin to logical CPU RAX and run all tests.
+|00000234:                 |RunCpu  PROC
+|00000234:4883F83F         |        CMP RAX,63
+|00000238:0F873C020000     |        JA .Bad:
+|0000023E:89C1             |        MOV ECX,EAX
+|00000240:BB01000000       |        MOV EBX,1
+|00000245:48D3E3           |        SHL RBX,CL
+|00000248:                 |        WinABI GetCurrentThread
+|0000025E:                 |        WinABI SetThreadAffinityMask,RAX,RBX
+|00000276:4885C0           |        TEST RAX,RAX
+|00000279:0F84FB010000     |        JZ .Bad:
+|0000027F:                 |        StdOutput Head1
+|0000029F:                 |        WinABI GetCurrentProcessorNumber
+|000002B5:89C0             |        MOV EAX,EAX
+|000002B7:4531C0           |        XOR R8D,R8D
+|000002BA:41B902000000     |        MOV R9D,2
+|000002C0:E871FEFFFF       |        CALL Print
+|000002C5:B81A000000       |        MOV EAX,0x1A            ; CPUID leaf 1Ah, EAX[31:24]: 0x40 = Core, 0x20 = Atom
+|000002CA:31C9             |        XOR ECX,ECX
+|000002CC:0FA2             |        CPUID
+|000002CE:C1E818           |        SHR EAX,24
+|000002D1:83F840           |        CMP EAX,0x40
+|000002D4:7427             |        JE .P:
+|000002D6:83F820           |        CMP EAX,0x20
+|000002D9:7444             |        JE .E:
+|000002DB:                 |        StdOutput HeadU
+|000002FB:EB42             |        JMP .Tests:
+|000002FD:                 |.P:     StdOutput HeadP
+|0000031D:EB20             |        JMP .Tests:
+|0000031F:                 |.E:     StdOutput HeadE
+|0000033F:                 |.Tests: StdOutput Head2
+|0000035F:31C0             |        XOR EAX,EAX
+|00000361:6748A3[20000000] |        MOV [Base],RAX
+|00000368:6748A3[28000000] |        MOV [Base+8],RAX
+|0000036F:4C8D25(04000000) |        LEA R12,[Tests]
+|00000376:498D442408       |.Test:  LEA RAX,[R12+8]
+|0000037B:                 |        StdOutput RAX
+|00000390:                 |        StdOutput Pad
+|000003B0:488D1D49FCFFFF   |        LEA RBX,[Scalar]
+|000003B7:488D2D(20000000) |        LEA RBP,[Base]
+|000003BE:E8E1FDFFFF       |        CALL Report
+|000003C3:488D1D59FCFFFF   |        LEA RBX,[Vector]
+|000003CA:488D2D(28000000) |        LEA RBP,[Base+8]
+|000003D1:E8CEFDFFFF       |        CALL Report
+|000003D6:488D05(73000000) |        LEA RAX,[Buffers+63]    ; first result, as left by the AVX kernel
+|000003DD:4883E0C0         |        AND RAX,-64
+|000003E1:8B8000100000     |        MOV EAX,[RAX+4*COUNT]
+|000003E7:488D3D(30010000) |        LEA RDI,[Number]
+|000003EE:                 |        StoH RDI,Size=8
+|000003FE:C605(38010000)00 |        MOVB [Number+8],0
+|00000405:                 |        StdOutput Pad
+|00000425:                 |        StdOutput Number
+|00000445:                 |        StdOutput Crlf
+|00000465:4983C420         |        ADD R12,TESTSIZE
+|00000469:488D05(84000000) |        LEA RAX,[TestsEnd]
+|00000470:4939C4           |        CMP R12,RAX
+|00000473:0F82FDFEFFFF     |        JB .Test:
+|00000479:C3               |        RET
+|0000047A:                 |.Bad:   StdOutput BadCpu
+|0000049A:                 |        WinABI ExitProcess,1
+|000004B5:                 |        ENDP RunCpu
+|000004B5:                 |
+|000004B5:                 |Start:  WinABI QueryPerformanceFrequency,Freq
+|000004D7:                 |        WinABI GetCurrentThread
+|000004ED:                 |        WinABI SetThreadPriority,RAX,2      ; THREAD_PRIORITY_HIGHEST
+|00000509:                 |        GetArg 1
+|00000513:721C             |        JC .Both:
+|00000515:                 |        LodD RSI,Size=RCX                   ; decimal text to RAX
+|0000051C:7235             |        JC .Bad:
+|0000051E:E811FDFFFF       |        CALL RunCpu
+|00000523:                 |        TerminateProgram 0
+|00000531:B802000000       |.Both:  MOV EAX,2
+|00000536:E8F9FCFFFF       |        CALL RunCpu
+|0000053B:B808000000       |        MOV EAX,8
+|00000540:E8EFFCFFFF       |        CALL RunCpu
+|00000545:                 |        TerminateProgram 0
+|00000553:                 |.Bad:   StdOutput BadCpu
+|00000573:                 |        TerminateProgram 1
+|00000581:                 |
+|[.data]                   |[.data]
+|00000140:202000           |Pad     DB "  ",0
+|                          |        ENDPROGRAM muldiff
+|        **** ListMap "muldiff.exe",model=FLAT,groups=0,segments=5,entry=Start:,stack=
+|          [.text],FA=00000400h,VA=00401000h,size=000009B3h=2483,width=64,align=0010h,purpose=CODE+LITERAL
+|          [.data],FA=00000E00h,VA=00402000h,size=00000143h=323,width=64,align=0010h,purpose=DATA
+|          [.bss],FA=00001000h,VA=00403000h,size=00002074h=8308,width=64,align=0010h,purpose=BSS
+|          [.idata],FA=00001000h,VA=00406000h,size=00000247h=583,width=64,align=8,purpose=IMPORT+IAT
+|          [.reloc],FA=00001400h,VA=00407000h,size=00000038h=56,width=32,align=4,purpose=BASERELOC
+|        **** ListGlobals "muldiff.exe",Global=0,Public=1,Extern=0,eXport=0,Import=12
+|        ExitProcess,[.idata]:0000022Bh,VA=0040622Bh,scope='I',lib="kernel32.dll"
+|        GetCommandLineA,[.idata]:00000240h,VA=00406240h,scope='I',lib="kernel32.dll"
+|        GetCurrentProcessorNumber,[.idata]:00000224h,VA=00406224h,scope='I',lib="kernel32.dll"
+|        GetCurrentThread,[.idata]:00000216h,VA=00406216h,scope='I',lib="kernel32.dll"
+|        GetStdHandle,[.idata]:0000020Fh,VA=0040620Fh,scope='I',lib="kernel32.dll"
+|        QueryPerformanceCounter,[.idata]:000001F3h,VA=004061F3h,scope='I',lib="kernel32.dll"
+|        QueryPerformanceFrequency,[.idata]:00000232h,VA=00406232h,scope='I',lib="kernel32.dll"
+|        SetThreadAffinityMask,[.idata]:0000021Dh,VA=0040621Dh,scope='I',lib="kernel32.dll"
+|        SetThreadPriority,[.idata]:00000239h,VA=00406239h,scope='I',lib="kernel32.dll"
+|        Start,[.text]:000004B5h,VA=004014B5h,scope='P'
+|        WriteConsoleA,[.idata]:00000201h,VA=00406201h,scope='I',lib="kernel32.dll"
+|        WriteConsoleW,[.idata]:00000208h,VA=00406208h,scope='I',lib="kernel32.dll"
+|        WriteFile,[.idata]:000001FAh,VA=004061FAh,scope='I',lib="kernel32.dll"
