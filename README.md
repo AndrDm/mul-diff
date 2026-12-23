@@ -20,6 +20,7 @@ The idea comes from [a LinkedIn post by Amadeus Ferro](https://lnkd.in/p/e6KJHcW
 | `CPP/muldiff.c`, `CPP/muldiff.vcxproj` | C version, Visual Studio 2026 project |
 | `Rust/src/main.rs`, `Rust/Cargo.toml` | Rust version, no external crates |
 | `Assembly/muldiff.asm`, `Assembly/euroasm.ini` | EuroAssembler version and its local options |
+| `images` | VTune screenshots used in this file |
 
 ## Requirements
 
@@ -145,7 +146,51 @@ Intel's oneMKL guide says that operations on denormals are slower because they a
 - **E core:** one `MULSS` takes about 81 ns, and one `VMULPS` about 180 ns, roughly double. That fits an E core that processes a 256-bit operation as two 128-bit halves.
 - **FTZ and DAZ together:** the penalty disappears although the instructions stay the same.
 
-**This is an inference.** The programs measure time only. They do not count assists, so the microcode assist is concluded from the timings and Intel's documentation. To prove it, count the events Intel lists for these cores: `ASSISTS.FP` on the [P core](https://github.com/intel/perfmon/blob/main/ADL/events/alderlake_goldencove_core.json) and `MACHINE_CLEARS.FP_ASSIST` on the [E core](https://github.com/intel/perfmon/blob/main/ADL/events/alderlake_gracemont_core.json). On Windows that needs a tool such as Intel VTune.
+### The cost in clock cycles
+
+To convert a time into cycles, multiply it by the clock speed: **cycles = ns per instruction x GHz**. One `VMULPS` handles 8 floats, so multiply its time per float by 8 first.
+
+At the maximum turbo clock [Intel specifies](https://www.intel.com/content/www/us/en/products/sku/232160/intel-core-i71355u-processor-12m-cache-up-to-5-00-ghz/specifications.html) (5.0 GHz for P cores, 3.7 GHz for E cores), the subnormal times of the Assembly version give:
+
+| Core | Instruction | Time per instruction | Cycles at maximum clock |
+|---|---|---|---|
+| P | `MULSS` | 27.3 ns | 27.3 x 5.0 = 137 |
+| P | `VMULPS` | 3.59 x 8 = 28.7 ns | 28.7 x 5.0 = 144 |
+| E | `MULSS` | 80.6 ns | 80.6 x 3.7 = 298 |
+| E | `VMULPS` | 22.8 x 8 = 182 ns | 182 x 3.7 = 675 |
+
+These are upper estimates, because a core rarely holds its maximum clock. A separate test therefore measured the real clock right before and after each block of multiplications, using a chain of dependent `ADD` instructions that take 1 cycle each:
+
+| Core | Instruction | Normal: latency | Subnormal: cost per instruction | Slower than normal latency |
+|---|---|---|---|---|
+| P | `MULSS` | 4 cycles | about 122 cycles | about 30x |
+| P | `VMULPS` | 4 cycles | about 129 cycles | about 32x |
+| E | `MULSS` | 4 cycles | about 290 cycles | about 72x |
+| E | `VMULPS` | 4 cycles | about 660 to 680 cycles | about 165 to 170x |
+
+So on a P core, one `VMULPS` with subnormal inputs takes about 129 cycles instead of 4. On an E core it takes about 660 to 680 cycles instead of 4.
+
+- **Both estimates agree.** 129 cycles in 28.7 ns means the P core ran at about 4.5 GHz, and 290 cycles in 80.6 ns means the E core ran at about 3.6 GHz. Both are just below the maximum.
+- **Cycles are steadier than nanoseconds.** The clock changes with load, temperature and power, and the times change with it. The cycle counts stayed nearly the same.
+- **Why the ratios in the results are larger.** They compare throughput, not latency. The multiplier is pipelined, so normal multiplications overlap: including load and store, a P core finishes a `MULSS` about every 1.1 cycles and an E core about every 2 cycles, although each one takes 4. Subnormal multiplications barely overlap. In a chain where each multiply waits for the previous one, they cost about the same as independent ones.
+
+This clock test is not part of the three programs, which print times only.
+### What VTune shows
+
+These two screenshots show the kernels of the Assembly version in the Hotspots analysis of Intel VTune.
+
+Scalar loop: 75.4% of the CPU time is on the store `movss`, only 0.5% on `mulss`.
+
+![VTune Hotspots, scalar loop: 75.4% of CPU time on the movss store, 0.5% on mulss](images/vtune-scalar-mulss.png)
+
+AVX loop: 18.8% is on the store `vmovaps`, only 0.1% on `vmulps`.
+
+![VTune Hotspots, AVX loop: 18.8% of CPU time on the vmovaps store, 0.1% on vmulps](images/vtune-avx-vmulps.png)
+
+**Why is the hotspot on the move and not on the multiply?** The likely reason is profiler skid. VTune interrupts the program at intervals and records the current instruction address. The interrupt is only taken between instructions, so time spent in a slow multiply tends to be reported on the instruction after it, which here is the store. Read the two lines together: the time belongs to the multiply and store pair. This explanation was not tested separately.
+
+The screenshots come from a build with 65,536 floats per array (`cmp ecx, 0x10000`), while the current source and all results in this README use 1024. At that size each array takes 256 KB and no longer fits in the L1 cache, so do not compare these times with the tables above. Hotspots also shows only where time is spent; it does not count assists.
+**This is an inference.** The tests measure time and clock cycles. They do not count assists, so the microcode assist is concluded from those measurements and Intel's documentation. To prove it, count the events Intel lists for these cores: `ASSISTS.FP` on the [P core](https://github.com/intel/perfmon/blob/main/ADL/events/alderlake_goldencove_core.json) and `MACHINE_CLEARS.FP_ASSIST` on the [E core](https://github.com/intel/perfmon/blob/main/ADL/events/alderlake_gracemont_core.json). On Windows that needs a tool such as Intel VTune.
 
 ## Avoiding the penalty
 
